@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hệ Thống Nhập Thông Tin Sinh Viên</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div class="page-bg" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 10v6M2 10l10-5 10 5-10 5z"></path>
+            <path d="M6 12v5c3 3 9 3 12 0v-5"></path>
+          </svg>
+        </div>
+        <div>
+          <h1 id="siteTitle" class="brand-title">Hệ Thống Nhập Thông Tin Sinh Viên</h1>
+          <p id="siteSubtitle" class="brand-subtitle">
+            Tra cứu tự động theo MSSV &amp; đồng bộ Google Sheets
+          </p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="connectionBadge" class="status-pill status-pill--pending" title="Trạng thái kết nối Google Sheets">
+          <span class="status-dot"></span>
+          <span id="connectionText">Đang kiểm tra...</span>
+        </span>
+        <button id="openSettingsBtn" type="button" class="btn btn-ghost btn-sm" title="Cấu hình URL Google Apps Script">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span>Kết nối</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    <!-- Banner hướng dẫn khi chưa cấu hình Apps Script URL -->
+    <div id="demoBanner" class="alert-banner alert-banner--info hidden" role="status">
+      <div class="alert-banner__content">
+        <strong>Chế độ xem trước (Chưa gắn URL Google Apps Script):</strong>
+        Bạn có thể thử tra cứu với mã mẫu <code>SV001</code> hoặc <code>SV002</code>. Để kết nối trực tiếp Google Sheets thật, hãy nhấn <strong>Kết nối</strong> ở góc trên hoặc cập nhật <code>APPS_SCRIPT_URL</code> trong <code>js/config.js</code>.
+      </div>
+      <button id="bannerSetupBtn" type="button" class="btn btn-primary btn-sm">Cấu hình ngay</button>
+    </div>
+
+    <!-- Bước 1: Chọn loại dữ liệu -->
+    <section class="section-block" aria-labelledby="step1Title">
+      <div class="section-header">
+        <span class="step-badge">Bước 1</span>
+        <h2 id="step1Title" class="section-title">Chọn loại dữ liệu cần nhập</h2>
+      </div>
+      <div id="formTypeGrid" class="type-grid" role="radiogroup" aria-label="Loại dữ liệu">
+        <!-- Rendered by JS -->
+      </div>
+    </section>
+
+    <!-- Bước 2: Form nhập thông tin -->
+    <section class="card form-card" aria-labelledby="step2Title">
+      <div class="card-header">
+        <div>
+          <div class="section-header">
+            <span class="step-badge">Bước 2</span>
+            <h2 id="step2Title" class="section-title">Nhập thông tin sinh viên</h2>
+          </div>
+          <p class="card-subtitle">
+            Đang chọn: <strong id="activeTypeLabel">—</strong>
+            <span class="dot-sep">•</span>
+            <a id="activeSheetLink" href="#" target="_blank" rel="noopener noreferrer" class="text-link">
+              Mở Google Sheet đích ↗
+            </a>
+          </p>
+        </div>
+        <button id="resetFormBtn" type="button" class="btn btn-ghost btn-sm">Làm mới</button>
+      </div>
+
+      <form id="entryForm" class="entry-form" novalidate>
+        <!-- Nhập MSSV -->
+        <div class="form-group">
+          <label for="mssvInput" class="form-label">
+            Mã số sinh viên (MSSV) <span class="required">*</span>
+          </label>
+          <div class="input-with-action">
+            <input
+              id="mssvInput"
+              name="mssv"
+              type="text"
+              class="form-input form-input--lg"
+              placeholder="Nhập MSSV để tự động lấy thông tin..."
+              autocomplete="off"
+              required
+            />
+            <button id="lookupBtn" type="button" class="btn btn-secondary">
+              <span class="btn-spinner hidden" id="lookupSpinner"></span>
+              <span id="lookupBtnText">Tra cứu</span>
+            </button>
+          </div>
+          <p id="mssvFeedback" class="field-hint">
+            Hệ thống tự động tra cứu Họ tên và Ngành từ danh sách sinh viên ngay khi bạn nhập MSSV.
+          </p>
+        </div>
+
+        <!-- Thẻ xác nhận thông tin sinh viên mở rộng -->
+        <div id="studentPreviewCard" class="student-preview hidden" aria-live="polite">
+          <div class="student-preview__header">
+            <span class="student-preview__badge">Đã tìm thấy sinh viên</span>
+            <span id="previewTrangThai" class="status-chip">—</span>
+          </div>
+          <div class="student-preview__grid">
+            <div class="preview-item">
+              <span class="preview-label">Ngày sinh</span>
+              <span id="previewNgaySinh" class="preview-value">—</span>
+            </div>
+            <div class="preview-item">
+              <span class="preview-label">Giới tính</span>
+              <span id="previewGioiTinh" class="preview-value">—</span>
+            </div>
+            <div class="preview-item">
+              <span class="preview-label">Lớp học</span>
+              <span id="previewLopHoc" class="preview-value">—</span>
+            </div>
+            <div class="preview-item">
+              <span class="preview-label">Khóa học</span>
+              <span id="previewKhoaHoc" class="preview-value">—</span>
+            </div>
+            <div class="preview-item preview-item--wide">
+              <span class="preview-label">Khoa</span>
+              <span id="previewKhoa" class="preview-value">—</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Cảnh báo trùng MSSV -->
+        <div id="duplicateWarning" class="alert-banner alert-banner--warning hidden" role="alert">
+          <div class="alert-banner__content">
+            <strong>Lưu ý trùng dữ liệu:</strong>
+            <span id="duplicateWarningText">MSSV này đã có trong danh sách.</span>
+            <label class="checkbox-inline">
+              <input id="allowDuplicateCheckbox" type="checkbox" />
+              <span>Tôi xác nhận vẫn muốn lưu thêm một dòng mới cho MSSV này</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Thông tin tự động điền (Họ và Tên + Ngành) -->
+        <div class="form-row">
+          <div class="form-group">
+            <label for="hoTenInput" class="form-label">
+              Họ và Tên <span class="auto-tag">Tự động</span>
+            </label>
+            <input
+              id="hoTenInput"
+              name="hoTen"
+              type="text"
+              class="form-input form-input--readonly"
+              placeholder="Tự động điền sau khi nhập MSSV"
+              readonly
+              required
+            />
+          </div>
+
+          <div class="form-group">
+            <label for="nganhInput" class="form-label">
+              Ngành <span class="auto-tag">Tự động</span>
+            </label>
+            <input
+              id="nganhInput"
+              name="nganh"
+              type="text"
+              class="form-input form-input--readonly"
+              placeholder="Tự động điền sau khi nhập MSSV"
+              readonly
+              required
+            />
+          </div>
+        </div>
+
+        <!-- SĐT & Ngày nhập -->
+        <div class="form-row">
+          <div class="form-group">
+            <label for="sdtInput" class="form-label">
+              Số điện thoại (SĐT) <span class="required">*</span>
+            </label>
+            <input
+              id="sdtInput"
+              name="sdt"
+              type="tel"
+              inputmode="numeric"
+              class="form-input"
+              placeholder="Ví dụ: 0912345678"
+              autocomplete="tel"
+              required
+            />
+            <p id="sdtFeedback" class="field-hint">Nhập số điện thoại liên hệ của sinh viên (10–11 chữ số).</p>
+          </div>
+
+          <div class="form-group">
+            <label for="ngayNhapDisplay" class="form-label">
+              Ngày nhập <span class="auto-tag">Tự động</span>
+            </label>
+            <input
+              id="ngayNhapDisplay"
+              type="text"
+              class="form-input form-input--readonly"
+              readonly
+            />
+            <p class="field-hint">STT và Ngày nhập được tự động ghi nhận khi gửi.</p>
+          </div>
+        </div>
+
+        <div class="form-actions">
+          <button id="submitBtn" type="submit" class="btn btn-primary btn-lg" disabled>
+            <span class="btn-spinner hidden" id="submitSpinner"></span>
+            <span id="submitBtnText">Lưu thông tin vào Google Sheet</span>
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Lịch sử nhập gần đây -->
+    <section class="card history-card" aria-labelledby="historyTitle">
+      <div class="card-header">
+        <div>
+          <h2 id="historyTitle" class="section-title">Danh sách nhập gần đây</h2>
+          <p class="card-subtitle">
+            Hiển thị các bản ghi mới nhất của <strong id="historyTypeLabel">—</strong>
+            <span id="historyTotalBadge" class="count-pill hidden">0 bản ghi</span>
+          </p>
+        </div>
+        <button id="refreshHistoryBtn" type="button" class="btn btn-ghost btn-sm">
+          Tải lại
+        </button>
+      </div>
+
+      <div class="table-wrapper">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>STT</th>
+              <th>MSSV</th>
+              <th>Họ và Tên</th>
+              <th>SĐT</th>
+              <th>Ngành</th>
+              <th>Ngày nhập</th>
+            </tr>
+          </thead>
+          <tbody id="recentTableBody">
+            <tr>
+              <td colspan="6" class="empty-cell">Chưa có dữ liệu hiển thị.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span>Hệ thống nhập liệu Đào Tạo Từ Xa • Chạy trên GitHub Pages &amp; Google Apps Script</span>
+      <a id="studentDbLink" href="#" target="_blank" rel="noopener noreferrer" class="text-link">
+        Sheet danh sách sinh viên ↗
+      </a>
+    </div>
+  </footer>
+
+  <!-- Modal Cấu hình URL Google Apps Script -->
+  <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-backdrop" data-close-modal="true"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="settingsModalTitle">Cấu hình kết nối Google Apps Script</h3>
+        <button type="button" class="icon-btn" data-close-modal="true" aria-label="Đóng">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          Dán URL Web App sau khi triển khai file <code>apps-script/Code.gs</code>.
+          URL nhập ở đây sẽ được lưu trên trình duyệt này để kiểm tra nhanh. Khi deploy chính thức lên GitHub Pages cho mọi người dùng, hãy dán URL này vào biến <code>APPS_SCRIPT_URL</code> trong file <code>js/config.js</code>.
+        </p>
+        <div class="form-group">
+          <label for="scriptUrlInput" class="form-label">URL Google Apps Script Web App</label>
+          <input
+            id="scriptUrlInput"
+            type="url"
+            class="form-input"
+            placeholder="https://script.google.com/macros/s/AKfycb.../exec"
+          />
+        </div>
+        <div id="healthResultBox" class="health-box hidden"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="clearUrlBtn" type="button" class="btn btn-ghost btn-sm">Xóa URL tạm</button>
+        <div class="modal-footer-right">
+          <button id="testUrlBtn" type="button" class="btn btn-secondary btn-sm">Kiểm tra kết nối</button>
+          <button id="saveUrlBtn" type="button" class="btn btn-primary btn-sm">Lưu &amp; Áp dụng</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast thông báo -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script src="js/config.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
