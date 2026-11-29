@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Hệ Thống Nhập Thông Tin Sinh Viên</title>
+  <link id="siteFavicon" rel="icon" type="image/svg+xml" href="assets/logo.svg" />
   <link rel="preconnect" href="https://docs.google.com" crossorigin />
   <link rel="preconnect" href="https://script.google.com" crossorigin />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -21,10 +22,7 @@
     <div class="container topbar-inner">
       <div class="brand">
         <div class="brand-logo" aria-hidden="true">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M22 10v6M2 10l10-5 10 5-10 5z"></path>
-            <path d="M6 12v5c3 3 9 3 12 0v-5"></path>
-          </svg>
+          <img id="siteLogoImg" src="assets/logo.svg" alt="Logo" class="brand-logo__img" />
         </div>
         <div>
           <h1 id="siteTitle" class="brand-title">Hệ Thống Nhập Thông Tin Sinh Viên</h1>
@@ -35,6 +33,10 @@
       </div>
 
       <div class="topbar-actions">
+        <button id="syncIndexBtn" type="button" class="status-pill status-pill--pending status-pill--btn" title="Nhấn để đồng bộ lại danh sách sinh viên mới nhất từ Google Sheet">
+          <span class="status-dot"></span>
+          <span id="syncIndexText">Đang tải bộ nhớ nhanh...</span>
+        </button>
         <span id="connectionBadge" class="status-pill status-pill--pending" title="Trạng thái kết nối Google Sheets">
           <span class="status-dot"></span>
           <span id="connectionText">Đang kiểm tra...</span>

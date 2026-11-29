@@ -12,6 +12,8 @@ window.APP_CONFIG = {
   // Thông tin hiển thị đầu trang
   SITE_TITLE: 'Hệ Thống Nhập Thông Tin Sinh Viên',
   SITE_SUBTITLE: 'Đào Tạo Từ Xa — Tra cứu tự động theo MSSV & đồng bộ Google Sheets',
+  // Đường dẫn file logo (thay bằng 'assets/logo.png' hoặc link ảnh logo trường của bạn)
+  LOGO_URL: 'assets/logo.svg',
 
   // Link tham khảo Sheet nguồn sinh viên (chỉ để hiển thị/quản trị)
   STUDENT_SHEET_URL:

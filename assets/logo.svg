@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1d4ed8"/>
+      <stop offset="100%" stop-color="#0ea5e9"/>
+    </linearGradient>
+    <linearGradient id="goldGrad" x1="20" y1="16" x2="44" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#bgGrad)"/>
+  <circle cx="32" cy="32" r="24" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+  <!-- Mũ tốt nghiệp -->
+  <path d="M32 15L12 24.5L32 34L52 24.5L32 15Z" fill="#ffffff"/>
+  <path d="M19 29.5V39.5C19 43.2 24.8 46.5 32 46.5C39.2 46.5 45 43.2 45 39.5V29.5L32 35.8L19 29.5Z" fill="#ffffff" fill-opacity="0.9"/>
+  <!-- Dây tua vàng -->
+  <path d="M48 26.5V37.5" stroke="url(#goldGrad)" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="48" cy="39.5" r="2.8" fill="url(#goldGrad)"/>
+</svg>

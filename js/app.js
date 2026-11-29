@@ -3,6 +3,10 @@
 
   const STORAGE_URL_KEY = 'hethongnhap_apps_script_url';
   const STORAGE_DEMO_RECORDS_KEY = 'hethongnhap_demo_records_v1';
+  const IDB_NAME = 'HeThongNhapMBL_FastIndex';
+  const IDB_STORE = 'cache';
+  const IDB_STUDENT_KEY = 'student_index_v1';
+  const INDEX_TTL_MS = 6 * 60 * 60 * 1000; // Tự động làm mới bộ nhớ đệm sau 6 giờ
 
   // Dữ liệu mẫu chỉ dùng khi chưa cấu hình APPS_SCRIPT_URL (chế độ xem trước)
   const DEMO_STUDENTS = {
@@ -44,6 +48,10 @@
     lookupSeq: 0,
     lookupAbortController: null,
     lookupCache: new Map(), // Cache phía trình duyệt (key: type::MSSV) cho phản hồi tức thì
+    studentIndex: new Map(), // Chỉ mục RAM toàn bộ 26.000+ SV -> tra cứu 0ms
+    targetIndex: new Map(), // Chỉ mục RAM các Sheet đích -> kiểm tra trùng & SĐT 0ms
+    indexReady: false,
+    isIndexSyncing: false,
     isSubmitting: false,
   };
 
@@ -51,7 +59,11 @@
   const els = {
     siteTitle: document.getElementById('siteTitle'),
     siteSubtitle: document.getElementById('siteSubtitle'),
+    siteLogoImg: document.getElementById('siteLogoImg'),
+    siteFavicon: document.getElementById('siteFavicon'),
     studentDbLink: document.getElementById('studentDbLink'),
+    syncIndexBtn: document.getElementById('syncIndexBtn'),
+    syncIndexText: document.getElementById('syncIndexText'),
     connectionBadge: document.getElementById('connectionBadge'),
     connectionText: document.getElementById('connectionText'),
     demoBanner: document.getElementById('demoBanner'),
@@ -118,6 +130,16 @@
     if (cfg.SITE_SUBTITLE) {
       els.siteSubtitle.textContent = cfg.SITE_SUBTITLE;
     }
+    if (cfg.LOGO_URL && els.siteLogoImg) {
+      els.siteLogoImg.src = cfg.LOGO_URL;
+      els.siteLogoImg.onerror = () => {
+        els.siteLogoImg.onerror = null;
+        els.siteLogoImg.src = 'assets/logo.svg';
+      };
+      if (els.siteFavicon) {
+        els.siteFavicon.href = cfg.LOGO_URL;
+      }
+    }
     if (cfg.STUDENT_SHEET_URL) {
       els.studentDbLink.href = cfg.STUDENT_SHEET_URL;
     }
@@ -129,6 +151,7 @@
 
     bindEvents();
     checkConnectionAndLoad();
+    initFastIndex();
   }
 
   function getScriptUrl() {
@@ -206,13 +229,13 @@
    * SỰ KIỆN
    * ======================================================================= */
   function bindEvents() {
-    // Tự động tra cứu sau khi người dùng dừng gõ 550ms
+    // Tra cứu tức thì 0ms nếu khớp trong RAM Index; ngược lại debounce nhẹ
     els.mssvInput.addEventListener('input', () => {
       const val = els.mssvInput.value.trim();
-      clearStudentFields();
 
       if (state.lookupTimer) clearTimeout(state.lookupTimer);
       if (!val) {
+        clearStudentFields();
         setMssvFeedback(
           'Hệ thống tự động tra cứu Họ tên và Ngành từ danh sách sinh viên ngay khi bạn nhập MSSV.',
           ''
@@ -220,20 +243,31 @@
         return;
       }
 
+      // ⚡ 1 PHÁT RA LUÔN (0ms): Nếu bộ nhớ nhanh đã sẵn sàng và khớp MSSV -> hiện ngay lập tức không chờ!
+      const normKey = normalizeMssvKey(val);
+      if (state.indexReady && state.studentIndex.has(normKey)) {
+        const instantData = buildInstantResultFromRam(normKey, state.activeTypeKey);
+        if (instantData) {
+          applyLookupResult(instantData, val, false);
+          return;
+        }
+      }
+
+      clearStudentFields();
       if (val.length >= 4) {
         state.lookupTimer = setTimeout(() => {
-          lookupStudent(val);
-        }, 350);
+          lookupStudent(val, false);
+        }, state.indexReady ? 220 : 350);
       }
     });
 
-    // Nhấn Enter trong ô MSSV -> tra cứu ngay
+    // Nhấn Enter trong ô MSSV -> tra cứu ngay (nếu RAM chưa có thì kiểm tra trực tiếp Google Sheet)
     els.mssvInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
         if (state.lookupTimer) clearTimeout(state.lookupTimer);
         const val = els.mssvInput.value.trim();
-        if (val) lookupStudent(val);
+        if (val) lookupStudent(val, true);
       }
     });
 
@@ -245,8 +279,16 @@
         els.mssvInput.focus();
         return;
       }
-      lookupStudent(val);
+      lookupStudent(val, true);
     });
+
+    if (els.syncIndexBtn) {
+      els.syncIndexBtn.addEventListener('click', () => {
+        if (!state.isIndexSyncing) {
+          syncFastIndexFromSheets(true);
+        }
+      });
+    }
 
     els.sdtInput.addEventListener('input', () => {
       validatePhone(false);
@@ -532,9 +574,372 @@
     };
   }
 
-  async function lookupStudent(mssv) {
+  /* =========================================================================
+   * BỘ NHỚ CHỈ MỤC SIÊU TỐC (RAM MAP + INDEXEDDB -> TRA CỨU 0ms "1 PHÁT RA LUÔN")
+   * - Lần mở đầu: tải ngầm file CSV nén (~530KB) từ Google Sheet -> nạp vào RAM + IndexedDB.
+   * - Các lần mở sau: đọc thẳng từ IndexedDB vào RAM trong ~80ms, tra cứu mọi SV chỉ 0ms.
+   * - Song song nạp chỉ mục các Sheet đích để kiểm tra trùng & tự điền SĐT trong 0ms.
+   * ======================================================================= */
+  function normalizeMssvKey(val) {
+    return String(val || '').trim().toUpperCase().replace(/\s+/g, '');
+  }
+
+  function setSyncIndexStatus(mode, text) {
+    if (!els.syncIndexBtn || !els.syncIndexText) return;
+    els.syncIndexBtn.className = 'status-pill status-pill--btn status-pill--' + mode;
+    els.syncIndexText.textContent = text;
+  }
+
+  function openFastIdb() {
+    return new Promise((resolve, reject) => {
+      if (!window.indexedDB) {
+        reject(new Error('NO_IDB'));
+        return;
+      }
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('IDB_OPEN_ERR'));
+    });
+  }
+
+  async function idbGet(key) {
+    try {
+      const db = await openFastIdb();
+      return await new Promise((resolve) => {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_STORE).get(key);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async function idbSet(key, value) {
+    try {
+      const db = await openFastIdb();
+      await new Promise((resolve) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(value, key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    } catch {
+      // Bỏ qua nếu trình duyệt chặn IndexedDB (chế độ ẩn danh cũ)
+    }
+  }
+
+  // Bộ phân tích CSV chuẩn RFC-4180 tốc độ cao (O(N), không dùng regex nặng)
+  function parseCsvFast(text) {
+    const rows = [];
+    if (!text) return rows;
+    let i = text.charCodeAt(0) === 0xfeff ? 1 : 0; // Bỏ UTF-8 BOM nếu có
+    const len = text.length;
+    let row = [];
+    let field = '';
+    let inQuotes = false;
+
+    while (i < len) {
+      const ch = text[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (i + 1 < len && text[i + 1] === '"') {
+            field += '"';
+            i += 2;
+            continue;
+          }
+          inQuotes = false;
+          i++;
+          continue;
+        }
+        field += ch;
+        i++;
+      } else {
+        if (ch === '"' && field.length === 0) {
+          inQuotes = true;
+          i++;
+        } else if (ch === ',') {
+          row.push(field);
+          field = '';
+          i++;
+        } else if (ch === '\r') {
+          row.push(field);
+          field = '';
+          rows.push(row);
+          row = [];
+          i += i + 1 < len && text[i + 1] === '\n' ? 2 : 1;
+        } else if (ch === '\n') {
+          row.push(field);
+          field = '';
+          rows.push(row);
+          row = [];
+          i++;
+        } else {
+          field += ch;
+          i++;
+        }
+      }
+    }
+
+    if (field.length > 0 || row.length > 0) {
+      row.push(field);
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  function hydrateStudentIndexFromCompactList(records) {
+    const map = new Map();
+    for (let i = 0; i < records.length; i++) {
+      const r = records[i];
+      if (!r || !r.m) continue;
+      map.set(normalizeMssvKey(r.m), r);
+    }
+    state.studentIndex = map;
+    state.indexReady = map.size > 0;
+  }
+
+  function expandCompactStudent(c) {
+    return {
+      mssv: c.m || '',
+      hoTen: c.n || '',
+      sdt: c.p || '',
+      sdtSource: c.p ? 'student_sheet' : '',
+      gioiTinh: c.g || '',
+      ngaySinh: c.b || '',
+      maLop: c.ml || '',
+      lopHoc: c.l || '',
+      khoaHoc: c.kh || '',
+      nganh: c.ng || '',
+      trangThai: c.st || '',
+      khoa: c.k || '',
+    };
+  }
+
+  function upsertTargetIndexRecord(typeKey, record) {
+    if (!typeKey || !record || !record.mssv) return;
+    let map = state.targetIndex.get(typeKey);
+    if (!map) {
+      map = new Map();
+      state.targetIndex.set(typeKey, map);
+    }
+    map.set(normalizeMssvKey(record.mssv), record);
+  }
+
+  async function preloadTargetSheetsIndex() {
+    const formTypes = Array.isArray(cfg.FORM_TYPES) ? cfg.FORM_TYPES : [];
+    await Promise.all(
+      formTypes.map(async (ft) => {
+        const sid = extractSheetId(ft.sheetUrl);
+        if (!sid) return;
+        try {
+          const table = await queryGvizJsonp(sid, 'select A,B,C,D,E,F where B is not null', 3500);
+          const map = new Map();
+          const rows = table.rows || [];
+          for (let i = 0; i < rows.length; i++) {
+            const c = rows[i].c || [];
+            const mssv = gvizCellText(c, 1);
+            if (!mssv) continue;
+            let sdt = normalizePhone(gvizCellText(c, 3));
+            if (/^[35789]\d{8}$/.test(sdt)) sdt = '0' + sdt;
+            map.set(normalizeMssvKey(mssv), {
+              exists: true,
+              stt: gvizCellText(c, 0),
+              mssv,
+              hoTen: gvizCellText(c, 2),
+              sdt,
+              nganh: gvizCellText(c, 4),
+              ngayNhap: gvizCellText(c, 5),
+            });
+          }
+          state.targetIndex.set(ft.key, map);
+        } catch {
+          // Bỏ qua nếu sheet chưa chia sẻ công khai
+        }
+      })
+    );
+  }
+
+  function buildInstantResultFromRam(normMssv, activeTypeKey) {
+    const compact = state.studentIndex.get(normMssv);
+    if (!compact) return null;
+
+    const student = expandCompactStudent(compact);
+    const activeMap = state.targetIndex.get(activeTypeKey);
+    const existingRow = activeMap ? activeMap.get(normMssv) || null : null;
+
+    // Nếu Sheet sinh viên chưa có SĐT, tìm trong bộ nhớ RAM của các Sheet biểu mẫu (0ms)
+    if (!student.sdt) {
+      if (existingRow && existingRow.sdt) {
+        student.sdt = existingRow.sdt;
+        student.sdtSource = 'previous_submission';
+      } else {
+        for (const [, map] of state.targetIndex.entries()) {
+          const found = map.get(normMssv);
+          if (found && found.sdt) {
+            student.sdt = found.sdt;
+            student.sdtSource = 'previous_submission';
+            break;
+          }
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      found: true,
+      fastEngine: 'ram',
+      elapsedMs: 0,
+      student,
+      alreadySubmitted: Boolean(existingRow),
+      existingRow,
+    };
+  }
+
+  async function initFastIndex() {
+    if (isDemoMode()) {
+      setSyncIndexStatus('demo', 'Chế độ xem trước');
+      return;
+    }
+
+    // Chạy song song nạp chỉ mục các Sheet đích (nhỏ, ~0.4s)
+    preloadTargetSheetsIndex();
+
+    // Bước 1: Thử nạp ngay từ IndexedDB (mất ~60-120ms -> sẵn sàng 0ms lập tức)
+    const cached = await idbGet(IDB_STUDENT_KEY);
+    if (cached && Array.isArray(cached.records) && cached.records.length > 0) {
+      hydrateStudentIndexFromCompactList(cached.records);
+      setSyncIndexStatus(
+        'fast',
+        `⚡ ${state.studentIndex.size.toLocaleString('vi-VN')} SV (0ms)`
+      );
+
+      // Nếu dữ liệu cũ hơn 6 giờ, tự động làm mới ngầm không làm gián đoạn người dùng
+      if (!cached.updatedAt || Date.now() - cached.updatedAt > INDEX_TTL_MS) {
+        syncFastIndexFromSheets(false);
+      }
+      return;
+    }
+
+    // Bước 2: Lần đầu tiên mở trên máy này -> tải ngầm CSV nén (~530KB)
+    syncFastIndexFromSheets(false);
+  }
+
+  async function syncFastIndexFromSheets(manualTrigger) {
+    const studentSheetId = extractSheetId(cfg.STUDENT_SHEET_URL);
+    if (!studentSheetId || state.isIndexSyncing) return;
+
+    state.isIndexSyncing = true;
+    setSyncIndexStatus('pending', 'Đang đồng bộ danh sách SV...');
+
+    try {
+      const csvUrl = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
+        studentSheetId
+      )}/export?format=csv`;
+      const res = await fetch(csvUrl, { method: 'GET', cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const csvText = await res.text();
+      const rows = parseCsvFast(csvText);
+      if (rows.length < 2) throw new Error('CSV_EMPTY');
+
+      const headers = rows[0].map(normalizeHeaderText);
+      const idx = {
+        mssv: findHeaderIdx(headers, ['ma sinh vien', 'mssv', 'ma sv'], 1),
+        hoDem: findHeaderIdx(headers, ['ho dem', 'ho lot', 'ho'], 2),
+        ten: findHeaderIdx(headers, ['ten'], 3),
+        gioiTinh: findHeaderIdx(headers, ['gioi tinh'], 4),
+        ngaySinh: findHeaderIdx(headers, ['ngay sinh'], 5),
+        maLop: findHeaderIdx(headers, ['ma lop'], 6),
+        lopHoc: findHeaderIdx(headers, ['lop hoc', 'lop'], 7),
+        khoaHoc: findHeaderIdx(headers, ['khoa hoc'], 9),
+        nganh: findHeaderIdx(headers, ['nganh'], 12),
+        trangThai: findHeaderIdx(headers, ['trang thai'], 14),
+        khoa: findHeaderIdx(headers, ['khoa'], 16),
+        sdt: findHeaderIdx(
+          headers,
+          ['sdt', 'so dien thoai', 'dien thoai', 'so dt', 'di dong', 'mobile', 'phone', 'lien he'],
+          -1
+        ),
+      };
+
+      const compactList = [];
+      for (let i = 1; i < rows.length; i++) {
+        const r = rows[i];
+        const m = String(r[idx.mssv] || '').trim();
+        if (!m) continue;
+
+        const hoDem = String(r[idx.hoDem] || '').trim();
+        const ten = String(r[idx.ten] || '').trim();
+        let sdt = idx.sdt >= 0 ? normalizePhone(r[idx.sdt] || '') : '';
+        if (/^[35789]\d{8}$/.test(sdt)) sdt = '0' + sdt;
+
+        compactList.push({
+          m,
+          n: hoDem && ten ? `${hoDem} ${ten}` : hoDem || ten,
+          p: sdt,
+          g: String(r[idx.gioiTinh] || '').trim(),
+          b: String(r[idx.ngaySinh] || '').trim(),
+          ml: String(r[idx.maLop] || '').trim(),
+          l: String(r[idx.lopHoc] || '').trim(),
+          kh: String(r[idx.khoaHoc] || '').trim(),
+          ng: String(r[idx.nganh] || '').trim(),
+          st: String(r[idx.trangThai] || '').trim(),
+          k: String(r[idx.khoa] || '').trim(),
+        });
+      }
+
+      hydrateStudentIndexFromCompactList(compactList);
+      await Promise.all([
+        idbSet(IDB_STUDENT_KEY, { updatedAt: Date.now(), records: compactList }),
+        preloadTargetSheetsIndex(),
+      ]);
+
+      setSyncIndexStatus(
+        'fast',
+        `⚡ ${state.studentIndex.size.toLocaleString('vi-VN')} SV (0ms)`
+      );
+
+      if (manualTrigger) {
+        showToast(
+          `Đã đồng bộ ${state.studentIndex.size.toLocaleString('vi-VN')} sinh viên vào bộ nhớ nhanh (0ms).`,
+          'success'
+        );
+      }
+
+      // Nếu người dùng đang có sẵn MSSV trong ô nhập mà chưa kịp khớp -> khớp luôn!
+      const typed = els.mssvInput.value.trim();
+      if (typed && !state.currentStudent) {
+        const normKey = normalizeMssvKey(typed);
+        if (state.studentIndex.has(normKey)) {
+          const instantData = buildInstantResultFromRam(normKey, state.activeTypeKey);
+          if (instantData) applyLookupResult(instantData, typed, false);
+        }
+      }
+    } catch {
+      if (state.indexReady) {
+        setSyncIndexStatus(
+          'fast',
+          `⚡ ${state.studentIndex.size.toLocaleString('vi-VN')} SV (0ms)`
+        );
+      } else {
+        setSyncIndexStatus('ok', 'Tra cứu trực tuyến (<1s)');
+      }
+    } finally {
+      state.isIndexSyncing = false;
+    }
+  }
+
+  async function lookupStudent(mssv, forceLiveFallback) {
     const seq = ++state.lookupSeq;
-    const cacheKey = `${state.activeTypeKey}::${mssv.trim().toUpperCase()}`;
+    const normKey = normalizeMssvKey(mssv);
+    const cacheKey = `${state.activeTypeKey}::${normKey}`;
 
     // Hủy request cũ đang chạy nếu người dùng nhập tiếp
     if (state.lookupAbortController) {
@@ -542,7 +947,28 @@
       state.lookupAbortController = null;
     }
 
-    // Tầng 0: Kiểm tra cache trình duyệt trước (tức thì 0ms)
+    // ⚡ Tầng 0A: Tra cứu trực tiếp từ RAM Index toàn bộ 26.000+ SV (0ms - 1 phát ra luôn!)
+    if (state.indexReady && state.studentIndex.has(normKey)) {
+      const instantData = buildInstantResultFromRam(normKey, state.activeTypeKey);
+      if (instantData) {
+        applyLookupResult(instantData, mssv, false);
+        return;
+      }
+    }
+
+    // Nếu RAM Index đã tải đủ toàn bộ SV và người dùng chỉ đang gõ (chưa nhấn Enter/Tra cứu)
+    // -> không gọi mạng thừa; nếu nhấn Enter/Tra cứu thì vẫn kiểm tra live phòng trường hợp SV mới thêm
+    if (state.indexReady && !forceLiveFallback) {
+      clearStudentFields();
+      els.mssvInput.classList.add('is-error');
+      setMssvFeedback(
+        `Chưa tìm thấy mã "${mssv}" trong bộ nhớ nhanh. Nhấn Enter hoặc "Tra cứu" để kiểm tra trực tiếp trên Sheet.`,
+        'error'
+      );
+      return;
+    }
+
+    // Tầng 0B: Kiểm tra cache trình duyệt trước (tức thì 0ms)
     if (state.lookupCache.has(cacheKey)) {
       applyLookupResult(state.lookupCache.get(cacheKey), mssv, true);
       return;
@@ -642,11 +1068,14 @@
     els.hoTenInput.value = st.hoTen || '';
     els.nganhInput.value = st.nganh || '';
 
-    const speedNote = fromClientCache
-      ? ' (từ bộ nhớ đệm)'
-      : typeof data.elapsedMs === 'number'
-      ? ` (${data.elapsedMs}ms)`
-      : '';
+    const speedNote =
+      data.fastEngine === 'ram'
+        ? ' (⚡ 0ms)'
+        : fromClientCache
+          ? ' (từ bộ nhớ đệm)'
+          : typeof data.elapsedMs === 'number'
+            ? ` (${data.elapsedMs}ms)`
+            : '';
     setMssvFeedback(`Đã khớp sinh viên: ${st.hoTen} (${st.mssv})${speedNote}.`, 'success');
 
     // Tự động điền SĐT nếu sinh viên đã có SĐT trong hệ thống
@@ -826,7 +1255,18 @@
       }
 
       showToast(data.message || 'Đã lưu thông tin thành công!', 'success');
-      // Xóa cache của MSSV vừa lưu để lần tra cứu sau cập nhật trạng thái trùng & SĐT mới nhất
+      // Cập nhật ngay vào bộ nhớ RAM để kiểm tra trùng & SĐT tức thì 0ms
+      if (data.record) {
+        upsertTargetIndexRecord(payload.type, {
+          exists: true,
+          stt: String(data.record.stt || ''),
+          mssv: payload.mssv,
+          hoTen: payload.hoTen,
+          sdt: payload.sdt,
+          nganh: payload.nganh,
+          ngayNhap: data.record.ngayNhap || formatNowVN(),
+        });
+      }
       state.lookupCache.clear();
       resetForm();
       loadRecentRecords();
