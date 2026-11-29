@@ -6,8 +6,8 @@
  */
 
 window.APP_CONFIG = {
-  // Dán URL Web App của Google Apps Script vào đây (dạng https://script.google.com/macros/s/.../exec)
-  APPS_SCRIPT_URL: '',
+  // URL Web App của Google Apps Script
+  APPS_SCRIPT_URL: 'https://script.google.com/macros/s/AKfycbwgxGKuKQdCz4TZT7T_fsrLZD3Cyb4T-E5_s5Bj36aaIfKSWh6YIv5MwtARIP1qDlwp3A/exec',
 
   // Thông tin hiển thị đầu trang
   SITE_TITLE: 'Hệ Thống Nhập Thông Tin Sinh Viên',

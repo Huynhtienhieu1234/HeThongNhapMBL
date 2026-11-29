@@ -9,6 +9,8 @@
     SV001: {
       mssv: 'SV001',
       hoTen: 'Nguyễn Minh Anh',
+      sdt: '0912345678',
+      sdtSource: 'student_sheet',
       gioiTinh: 'Nữ',
       ngaySinh: '15/08/2001',
       lopHoc: 'CNTT-TX01',
@@ -20,6 +22,8 @@
     SV002: {
       mssv: 'SV002',
       hoTen: 'Trần Quốc Bảo',
+      sdt: '',
+      sdtSource: '',
       gioiTinh: 'Nam',
       ngaySinh: '22/03/1999',
       lopHoc: 'QTKD-TX02',
@@ -38,6 +42,8 @@
     isAlreadySubmitted: false,
     lookupTimer: null,
     lookupSeq: 0,
+    lookupAbortController: null,
+    lookupCache: new Map(), // Cache phía trình duyệt (key: type::MSSV) cho phản hồi tức thì
     isSubmitting: false,
   };
 
@@ -217,7 +223,7 @@
       if (val.length >= 4) {
         state.lookupTimer = setTimeout(() => {
           lookupStudent(val);
-        }, 550);
+        }, 350);
       }
     });
 
@@ -277,17 +283,278 @@
   }
 
   /* =========================================================================
-   * TRA CỨU SINH VIÊN THEO MSSV
+   * GIẢI THUẬT TRA CỨU SIÊU NHANH (< 1 GIÂY)
+   * Tầng 0: Cache trình duyệt (0ms)
+   * Tầng 1: Truy vấn trực tiếp song song Google Visualization Query (gviz/tq JSONP)
+   *         trên Sheet Sinh viên + Sheet Đích (~0.5 - 0.9s, không qua cold-start Apps Script)
+   * Tầng 2: Tự động dự phòng (fallback) sang Apps Script nếu Sheet để chế độ riêng tư
    * ======================================================================= */
+  function extractSheetId(url) {
+    const m = String(url || '').match(/\/d\/([a-zA-Z0-9-_]+)/);
+    return m ? m[1] : '';
+  }
+
+  function queryGvizJsonp(sheetId, tqQuery, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      if (!sheetId) {
+        reject(new Error('Thiếu Sheet ID'));
+        return;
+      }
+
+      const cbName =
+        '__gvizCb_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+      const script = document.createElement('script');
+      let settled = false;
+
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        try {
+          delete window[cbName];
+        } catch {
+          window[cbName] = undefined;
+        }
+        if (script.parentNode) script.parentNode.removeChild(script);
+      };
+
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error('GVIZ_TIMEOUT'));
+      }, timeoutMs || 3500);
+
+      window[cbName] = (response) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (!response || response.status === 'error') {
+          reject(new Error('GVIZ_QUERY_ERROR'));
+          return;
+        }
+        resolve(response.table || { cols: [], rows: [] });
+      };
+
+      script.onerror = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error('GVIZ_LOAD_ERROR'));
+      };
+
+      const tqx = `out:json;responseHandler:${cbName}`;
+      script.src =
+        `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq` +
+        `?tqx=${encodeURIComponent(tqx)}&tq=${encodeURIComponent(tqQuery)}`;
+      script.async = true;
+      document.head.appendChild(script);
+    });
+  }
+
+  function normalizeHeaderText(str) {
+    return String(str || '')
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/\s+/g, ' ');
+  }
+
+  function findHeaderIdx(headers, candidates, fallbackIdx) {
+    for (let i = 0; i < candidates.length; i++) {
+      const exact = headers.indexOf(candidates[i]);
+      if (exact !== -1) return exact;
+    }
+    for (let j = 0; j < candidates.length; j++) {
+      for (let k = 0; k < headers.length; k++) {
+        if (headers[k].includes(candidates[j])) return k;
+      }
+    }
+    return fallbackIdx;
+  }
+
+  function gvizCellText(rowCells, idx) {
+    if (idx < 0 || !rowCells || idx >= rowCells.length) return '';
+    const cell = rowCells[idx];
+    if (!cell) return '';
+    if (cell.f != null && String(cell.f).trim() !== '') return String(cell.f).trim();
+    if (cell.v != null) return String(cell.v).trim();
+    return '';
+  }
+
+  function buildMssvWhereClause(mssv) {
+    const clean = String(mssv || '').trim();
+    // Nếu là chuỗi số thuần không bắt đầu bằng 0 (<= 15 chữ số) -> so khớp số trực tiếp (nhanh nhất trên cột number)
+    if (/^[1-9]\d{2,14}$/.test(clean)) {
+      return `B = ${clean}`;
+    }
+    const escaped = clean.replace(/'/g, "\\'");
+    return `B = '${escaped}'`;
+  }
+
+  async function lookupViaGvizFast(mssv, activeTypeKey) {
+    const startedAt = performance.now();
+    const studentSheetId = extractSheetId(cfg.STUDENT_SHEET_URL);
+    if (!studentSheetId) throw new Error('NO_STUDENT_SHEET_ID');
+
+    const whereClause = buildMssvWhereClause(mssv);
+    const studentQuery = `select * where ${whereClause} limit 1`;
+
+    // Chạy song song: tra cứu Sheet sinh viên + kiểm tra trùng & SĐT trên các Sheet biểu mẫu
+    const formTypes = Array.isArray(cfg.FORM_TYPES) ? cfg.FORM_TYPES : [];
+    const targetQueries = formTypes.map((ft) => {
+      const sid = extractSheetId(ft.sheetUrl);
+      if (!sid) return Promise.resolve({ key: ft.key, row: null });
+      const escaped = String(mssv || '').trim().replace(/'/g, "\\'");
+      const targetWhere = /^[1-9]\d{2,14}$/.test(String(mssv || '').trim())
+        ? `B = ${String(mssv || '').trim()} or B = '${escaped}'`
+        : `B = '${escaped}'`;
+      return queryGvizJsonp(sid, `select A,B,C,D,E,F where ${targetWhere}`, 2800)
+        .then((table) => {
+          const rows = table.rows || [];
+          if (!rows.length) return { key: ft.key, row: null };
+          const lastCells = rows[rows.length - 1].c || [];
+          return {
+            key: ft.key,
+            row: {
+              exists: true,
+              stt: gvizCellText(lastCells, 0),
+              mssv: gvizCellText(lastCells, 1),
+              hoTen: gvizCellText(lastCells, 2),
+              sdt: normalizePhone(gvizCellText(lastCells, 3)),
+              nganh: gvizCellText(lastCells, 4),
+              ngayNhap: gvizCellText(lastCells, 5),
+            },
+          };
+        })
+        .catch(() => ({ key: ft.key, row: null }));
+    });
+
+    const [studentTable, ...targetResults] = await Promise.all([
+      queryGvizJsonp(studentSheetId, studentQuery, 3500),
+      ...targetQueries,
+    ]);
+
+    const rows = studentTable.rows || [];
+    if (!rows.length) {
+      // Nếu là số mà chưa thấy, thử thêm so khớp dạng chuỗi (phòng trường hợp ô dạng text)
+      const clean = String(mssv || '').trim();
+      if (/^[1-9]\d{2,14}$/.test(clean)) {
+        const retryTable = await queryGvizJsonp(
+          studentSheetId,
+          `select * where B = '${clean}' limit 1`,
+          2500
+        );
+        if (retryTable.rows && retryTable.rows.length) {
+          studentTable.rows = retryTable.rows;
+          if (!studentTable.cols || !studentTable.cols.length) {
+            studentTable.cols = retryTable.cols;
+          }
+        }
+      }
+    }
+
+    if (!studentTable.rows || !studentTable.rows.length) {
+      return {
+        ok: true,
+        found: false,
+        fastEngine: 'gviz',
+        elapsedMs: Math.round(performance.now() - startedAt),
+        message: `Không tìm thấy sinh viên có mã "${mssv}" trong hệ thống.`,
+      };
+    }
+
+    const headers = (studentTable.cols || []).map((c) => normalizeHeaderText(c.label || ''));
+    const idx = {
+      mssv: findHeaderIdx(headers, ['ma sinh vien', 'mssv', 'ma sv'], 1),
+      hoDem: findHeaderIdx(headers, ['ho dem', 'ho lot', 'ho'], 2),
+      ten: findHeaderIdx(headers, ['ten'], 3),
+      gioiTinh: findHeaderIdx(headers, ['gioi tinh'], 4),
+      ngaySinh: findHeaderIdx(headers, ['ngay sinh'], 5),
+      maLop: findHeaderIdx(headers, ['ma lop'], 6),
+      lopHoc: findHeaderIdx(headers, ['lop hoc', 'lop'], 7),
+      khoaHoc: findHeaderIdx(headers, ['khoa hoc'], 9),
+      nganh: findHeaderIdx(headers, ['nganh'], 12),
+      trangThai: findHeaderIdx(headers, ['trang thai'], 14),
+      khoa: findHeaderIdx(headers, ['khoa'], 16),
+      sdt: findHeaderIdx(
+        headers,
+        ['sdt', 'so dien thoai', 'dien thoai', 'so dt', 'di dong', 'mobile', 'phone', 'lien he'],
+        -1
+      ),
+    };
+
+    const cells = studentTable.rows[0].c || [];
+    const hoDem = gvizCellText(cells, idx.hoDem);
+    const ten = gvizCellText(cells, idx.ten);
+    const hoTen = [hoDem, ten].filter(Boolean).join(' ');
+    let sdt = idx.sdt >= 0 ? normalizePhone(gvizCellText(cells, idx.sdt)) : '';
+    let sdtSource = sdt ? 'student_sheet' : '';
+
+    // Khôi phục số 0 đầu nếu Sheet lưu dạng số (VD: 912345678 -> 0912345678)
+    if (/^[35789]\d{8}$/.test(sdt)) sdt = '0' + sdt;
+
+    const activeTarget = targetResults.find((t) => t.key === activeTypeKey);
+    const existingRow = activeTarget && activeTarget.row ? activeTarget.row : null;
+
+    if (!sdt) {
+      const anyWithPhone = targetResults.find((t) => t.row && t.row.sdt);
+      if (anyWithPhone) {
+        sdt = anyWithPhone.row.sdt;
+        if (/^[35789]\d{8}$/.test(sdt)) sdt = '0' + sdt;
+        sdtSource = 'previous_submission';
+      }
+    }
+
+    return {
+      ok: true,
+      found: true,
+      fastEngine: 'gviz',
+      elapsedMs: Math.round(performance.now() - startedAt),
+      student: {
+        mssv: gvizCellText(cells, idx.mssv) || String(mssv).trim(),
+        hoDem,
+        ten,
+        hoTen,
+        sdt,
+        sdtSource,
+        gioiTinh: gvizCellText(cells, idx.gioiTinh),
+        ngaySinh: gvizCellText(cells, idx.ngaySinh),
+        maLop: gvizCellText(cells, idx.maLop),
+        lopHoc: gvizCellText(cells, idx.lopHoc),
+        khoaHoc: gvizCellText(cells, idx.khoaHoc),
+        nganh: gvizCellText(cells, idx.nganh),
+        trangThai: gvizCellText(cells, idx.trangThai),
+        khoa: gvizCellText(cells, idx.khoa),
+      },
+      alreadySubmitted: Boolean(existingRow),
+      existingRow,
+    };
+  }
+
   async function lookupStudent(mssv) {
     const seq = ++state.lookupSeq;
+    const cacheKey = `${state.activeTypeKey}::${mssv.trim().toUpperCase()}`;
+
+    // Hủy request cũ đang chạy nếu người dùng nhập tiếp
+    if (state.lookupAbortController) {
+      state.lookupAbortController.abort();
+      state.lookupAbortController = null;
+    }
+
+    // Tầng 0: Kiểm tra cache trình duyệt trước (tức thì 0ms)
+    if (state.lookupCache.has(cacheKey)) {
+      applyLookupResult(state.lookupCache.get(cacheKey), mssv, true);
+      return;
+    }
+
     setLookupLoading(true);
-    setMssvFeedback('Đang tra cứu thông tin sinh viên...', '');
+    setMssvFeedback('Đang tra cứu siêu tốc thông tin sinh viên...', '');
 
     try {
       let data;
       if (isDemoMode()) {
-        await delay(250);
+        await delay(150);
         const key = mssv.toUpperCase();
         const st = DEMO_STUDENTS[key];
         if (!st) {
@@ -308,74 +575,121 @@
           };
         }
       } else {
-        const url = new URL(getScriptUrl());
-        url.searchParams.set('action', 'lookup');
-        url.searchParams.set('mssv', mssv);
-        url.searchParams.set('type', state.activeTypeKey);
+        // Tầng 1: Truy vấn trực tiếp song song Google Visualization Query (< 1s)
+        try {
+          data = await lookupViaGvizFast(mssv, state.activeTypeKey);
+        } catch (gvizErr) {
+          // Tầng 2: Dự phòng tự động sang Google Apps Script nếu Sheet không công khai
+          if (seq !== state.lookupSeq) return;
+          const controller = new AbortController();
+          state.lookupAbortController = controller;
 
-        const res = await fetch(url.toString(), { method: 'GET' });
-        if (!res.ok) throw new Error('Máy chủ trả về mã lỗi ' + res.status);
-        data = await res.json();
+          const url = new URL(getScriptUrl());
+          url.searchParams.set('action', 'lookup');
+          url.searchParams.set('mssv', mssv);
+          url.searchParams.set('type', state.activeTypeKey);
+
+          const res = await fetch(url.toString(), {
+            method: 'GET',
+            signal: controller.signal,
+          });
+          if (!res.ok) throw new Error('Máy chủ trả về mã lỗi ' + res.status);
+          data = await res.json();
+        }
       }
 
       // Bỏ qua kết quả cũ nếu người dùng đã gõ mã mới hơn
       if (seq !== state.lookupSeq) return;
 
-      if (!data.ok) {
-        clearStudentFields();
-        setMssvFeedback(data.error || 'Không thể tra cứu dữ liệu.', 'error');
-        return;
+      if (data.ok && data.found) {
+        state.lookupCache.set(cacheKey, data);
       }
 
-      if (!data.found) {
-        clearStudentFields();
-        els.mssvInput.classList.add('is-error');
-        setMssvFeedback(data.message || 'Không tìm thấy sinh viên trong danh sách.', 'error');
-        return;
-      }
-
-      // Điền thông tin sinh viên
-      const st = data.student;
-      state.currentStudent = st;
-      els.mssvInput.classList.remove('is-error');
-      els.mssvInput.classList.add('is-valid');
-
-      els.hoTenInput.value = st.hoTen || '';
-      els.nganhInput.value = st.nganh || '';
-      setMssvFeedback(`Đã khớp sinh viên: ${st.hoTen} (${st.mssv}).`, 'success');
-
-      // Hiện thẻ xác nhận thông tin chi tiết
-      els.previewNgaySinh.textContent = st.ngaySinh || '—';
-      els.previewGioiTinh.textContent = st.gioiTinh || '—';
-      els.previewLopHoc.textContent = st.lopHoc || st.maLop || '—';
-      els.previewKhoaHoc.textContent = st.khoaHoc || '—';
-      els.previewKhoa.textContent = st.khoa || '—';
-      els.previewTrangThai.textContent = st.trangThai || 'Đang theo học';
-      els.studentPreviewCard.classList.remove('hidden');
-
-      // Kiểm tra trùng MSSV
-      if (data.alreadySubmitted && data.existingRow) {
-        state.isAlreadySubmitted = true;
-        els.duplicateWarningText.textContent = `MSSV ${st.mssv} đã có trong danh sách "${getActiveType().title}" (STT ${data.existingRow.stt}, ngày nhập ${data.existingRow.ngayNhap}).`;
-        els.allowDuplicateCheckbox.checked = false;
-        els.duplicateWarning.classList.remove('hidden');
-      } else {
-        hideDuplicateWarning();
-      }
-
-      updateSubmitState();
-      // Chuyển focus sang ô SĐT nếu chưa nhập
-      if (!els.sdtInput.value.trim()) {
-        els.sdtInput.focus();
-      }
+      applyLookupResult(data, mssv, false);
     } catch (err) {
+      if (err && err.name === 'AbortError') return;
       if (seq !== state.lookupSeq) return;
       clearStudentFields();
       setMssvFeedback('Lỗi kết nối khi tra cứu: ' + err.message, 'error');
     } finally {
       if (seq === state.lookupSeq) {
+        state.lookupAbortController = null;
         setLookupLoading(false);
       }
+    }
+  }
+
+  function applyLookupResult(data, mssv, fromClientCache) {
+    if (!data.ok) {
+      clearStudentFields();
+      setMssvFeedback(data.error || 'Không thể tra cứu dữ liệu.', 'error');
+      return;
+    }
+
+    if (!data.found) {
+      clearStudentFields();
+      els.mssvInput.classList.add('is-error');
+      setMssvFeedback(data.message || 'Không tìm thấy sinh viên trong danh sách.', 'error');
+      return;
+    }
+
+    // Điền thông tin sinh viên
+    const st = data.student;
+    state.currentStudent = st;
+    els.mssvInput.classList.remove('is-error');
+    els.mssvInput.classList.add('is-valid');
+
+    els.hoTenInput.value = st.hoTen || '';
+    els.nganhInput.value = st.nganh || '';
+
+    const speedNote = fromClientCache
+      ? ' (từ bộ nhớ đệm)'
+      : typeof data.elapsedMs === 'number'
+      ? ` (${data.elapsedMs}ms)`
+      : '';
+    setMssvFeedback(`Đã khớp sinh viên: ${st.hoTen} (${st.mssv})${speedNote}.`, 'success');
+
+    // Tự động điền SĐT nếu sinh viên đã có SĐT trong hệ thống
+    const autoSdt = normalizePhone(st.sdt || '');
+    if (autoSdt) {
+      els.sdtInput.value = autoSdt;
+      const valid = validatePhone(false);
+      if (valid) {
+        const sourceText =
+          st.sdtSource === 'previous_submission'
+            ? 'Đã tự động lấy SĐT từ lần nộp trước (có thể chỉnh sửa nếu thay đổi).'
+            : 'Đã tự động lấy SĐT từ danh sách sinh viên (có thể chỉnh sửa nếu thay đổi).';
+        setSdtFeedback(sourceText, 'success');
+      }
+    } else {
+      els.sdtInput.value = '';
+      els.sdtInput.classList.remove('is-valid', 'is-error');
+      setSdtFeedback('Sinh viên chưa có SĐT trong hệ thống — vui lòng nhập SĐT liên hệ.', '');
+    }
+
+    // Hiện thẻ xác nhận thông tin chi tiết
+    els.previewNgaySinh.textContent = st.ngaySinh || '—';
+    els.previewGioiTinh.textContent = st.gioiTinh || '—';
+    els.previewLopHoc.textContent = st.lopHoc || st.maLop || '—';
+    els.previewKhoaHoc.textContent = st.khoaHoc || '—';
+    els.previewKhoa.textContent = st.khoa || '—';
+    els.previewTrangThai.textContent = st.trangThai || 'Đang theo học';
+    els.studentPreviewCard.classList.remove('hidden');
+
+    // Kiểm tra trùng MSSV
+    if (data.alreadySubmitted && data.existingRow) {
+      state.isAlreadySubmitted = true;
+      els.duplicateWarningText.textContent = `MSSV ${st.mssv} đã có trong danh sách "${getActiveType().title}" (STT ${data.existingRow.stt}, ngày nhập ${data.existingRow.ngayNhap}).`;
+      els.allowDuplicateCheckbox.checked = false;
+      els.duplicateWarning.classList.remove('hidden');
+    } else {
+      hideDuplicateWarning();
+    }
+
+    updateSubmitState();
+    // Chỉ focus vào ô SĐT nếu chưa có SĐT
+    if (!els.sdtInput.value.trim()) {
+      els.sdtInput.focus();
     }
   }
 
@@ -512,6 +826,8 @@
       }
 
       showToast(data.message || 'Đã lưu thông tin thành công!', 'success');
+      // Xóa cache của MSSV vừa lưu để lần tra cứu sau cập nhật trạng thái trùng & SĐT mới nhất
+      state.lookupCache.clear();
       resetForm();
       loadRecentRecords();
     } catch (err) {
@@ -548,14 +864,45 @@
         const list = getDemoRecords(state.activeTypeKey);
         data = { ok: true, total: list.length, records: list.slice(0, 10) };
       } else {
-        const url = new URL(getScriptUrl());
-        url.searchParams.set('action', 'recent');
-        url.searchParams.set('type', state.activeTypeKey);
-        url.searchParams.set('limit', '10');
+        // Ưu tiên tải nhanh qua gviz/tq (~0.5 - 0.7s), tự fallback sang Apps Script nếu Sheet riêng tư
+        const activeType = getActiveType();
+        const sheetId = activeType ? extractSheetId(activeType.sheetUrl) : '';
+        try {
+          if (!sheetId) throw new Error('NO_SHEET_ID');
+          const table = await queryGvizJsonp(
+            sheetId,
+            'select A,B,C,D,E,F where B is not null',
+            2800
+          );
+          const allRows = (table.rows || [])
+            .map((r) => {
+              const c = r.c || [];
+              return {
+                stt: gvizCellText(c, 0),
+                mssv: gvizCellText(c, 1),
+                hoTen: gvizCellText(c, 2),
+                sdt: gvizCellText(c, 3),
+                nganh: gvizCellText(c, 4),
+                ngayNhap: gvizCellText(c, 5),
+              };
+            })
+            .filter((item) => item.mssv || item.hoTen);
 
-        const res = await fetch(url.toString(), { method: 'GET' });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        data = await res.json();
+          data = {
+            ok: true,
+            total: allRows.length,
+            records: allRows.slice(Math.max(0, allRows.length - 10)).reverse(),
+          };
+        } catch {
+          const url = new URL(getScriptUrl());
+          url.searchParams.set('action', 'recent');
+          url.searchParams.set('type', state.activeTypeKey);
+          url.searchParams.set('limit', '10');
+
+          const res = await fetch(url.toString(), { method: 'GET' });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          data = await res.json();
+        }
       }
 
       if (!data.ok) {

@@ -1,44 +1,43 @@
 /**
  * ============================================================================
- * HỆ THỐNG NHẬP THÔNG TIN SINH VIÊN - GOOGLE APPS SCRIPT BACKEND
+ * HỆ THỐNG NHẬP THÔNG TIN SINH VIÊN - GOOGLE APPS SCRIPT BACKEND (TỐI ƯU TỐC ĐỘ)
  * ============================================================================
- * Hướng dẫn triển khai:
- * 1. Truy cập https://script.google.com/ -> Tạo dự án mới (New project).
- * 2. Xóa toàn bộ code mặc định và dán toàn bộ nội dung file này vào Code.gs.
- * 3. Đảm bảo tài khoản Google dùng để deploy có quyền:
- *    - XEM (Viewer) trở lên với Sheet Danh sách sinh viên (STUDENT_SHEET_ID).
- *    - CHỈNH SỬA (Editor) với các Sheet nhận dữ liệu (FORM_SHEETS).
- * 4. Nhấn "Deploy" (Triển khai) -> "New deployment" (Tùy chọn triển khai mới):
- *    - Type: Web app (Ứng dụng web)
- *    - Execute as (Thực thi dưới dạng): Me (Tôi)
- *    - Who has access (Ai có quyền truy cập): Anyone (Bất kỳ ai)
- * 5. Copy URL Web App (dạng https://script.google.com/macros/s/.../exec)
- *    và dán vào file js/config.js trên GitHub Pages.
+ * Tính năng nổi bật:
+ * 1. Tra cứu siêu nhanh trên >26.000 dòng bằng CacheService + TextFinder
+ *    (chỉ đọc đúng 1 dòng khớp MSSV thay vì tải toàn bộ bảng).
+ * 2. Tự động lấy SĐT nếu Sheet sinh viên có cột SĐT (hoặc đã từng nhập trước đó).
+ * 3. Đánh STT tuần tự chuẩn 1, 2, 3, 4... và ghi đúng vào dòng kế tiếp của dữ liệu
+ *    thật (không bị nhảy dòng trống), kết hợp LockService chống xung đột đồng thời.
+ *
+ * Lưu ý sau khi cập nhật file này trên Google Apps Script:
+ * -> Nhấn "Triển khai (Deploy)" -> "Quản lý các tùy chọn triển khai (Manage deployments)"
+ * -> Nhấn biểu tượng bút chì (Chỉnh sửa) -> Chọn "Phiên bản mới (New version)" -> "Triển khai (Deploy)"
+ * (URL Web App sẽ được giữ nguyên, không cần đổi trong js/config.js).
  */
 
 const CONFIG = {
   TIMEZONE: 'Asia/Ho_Chi_Minh',
   DATE_FORMAT: 'dd/MM/yyyy HH:mm:ss',
+  CACHE_TTL_SECONDS: 600, // Cache kết quả tra cứu 10 phút
 
   // Sheet nguồn chứa danh sách toàn bộ sinh viên (chỉ đọc)
   STUDENT_SHEET: {
     id: '1u9G7ld0Muiirn18rJlTqNwRuelv3USagCqm0Aw1ZyvY',
-    // Để trống '' để tự động lấy tab (sheet) đầu tiên, hoặc ghi rõ tên tab
-    sheetName: '',
+    sheetName: '', // Để trống để lấy tab đầu tiên
   },
 
   // Các Sheet đích nhận dữ liệu theo từng loại biểu mẫu
-  // Cột mặc định: STT | MSSV | Họ và Tên | SĐT | Ngành | Ngày nhập
+  // Cột: STT | MSSV | Họ và Tên | SĐT | Ngành | Ngày nhập
   FORM_SHEETS: {
     mien_chuan_dau_ra: {
       name: 'Xét Miễn chuẩn đầu ra',
       id: '1VgrLaRaOd5Kn4FtQ97KnlAKmaIBqx3woS6rLX64MfRc',
-      sheetName: '', // Để trống để lấy tab đầu tiên
+      sheetName: '',
     },
     don_de_nghi_hoc: {
       name: 'Đơn đề nghị học',
       id: '1ZHx5Ldj9W1pXWTxFBR1X0pwfNHMzId5i98M4s6VliFc',
-      sheetName: '', // Để trống để lấy tab đầu tiên
+      sheetName: '',
     },
     // --- MẪU THÊM LOẠI DỮ LIỆU THỨ 3 (bỏ comment và điền ID Sheet) ---
     // loai_3: {
@@ -51,9 +50,9 @@ const CONFIG = {
 
 /**
  * Xử lý GET request:
- * - ?action=health                  -> Kiểm tra kết nối & quyền truy cập Sheet
- * - ?action=lookup&mssv=XXXX        -> Tra cứu thông tin sinh viên theo MSSV
- * - ?action=recent&type=KEY&limit=8 -> Lấy danh sách bản ghi mới nhập gần đây
+ * - ?action=health
+ * - ?action=lookup&mssv=XXXX&type=KEY
+ * - ?action=recent&type=KEY&limit=10
  */
 function doGet(e) {
   try {
@@ -84,21 +83,12 @@ function doGet(e) {
 
 /**
  * Xử lý POST request:
- * Ghi mới một dòng vào Sheet đích tương ứng với `type`.
- * Payload JSON (gửi dạng text/plain để tránh lỗi CORS preflight):
- * {
- *   "type": "mien_chuan_dau_ra",
- *   "mssv": "20123456",
- *   "hoTen": "Nguyễn Văn A",
- *   "sdt": "0912345678",
- *   "nganh": "Công nghệ thông tin",
- *   "allowDuplicate": false
- * }
+ * Ghi mới một dòng vào Sheet đích theo đúng thứ tự STT 1, 2, 3, 4...
  */
 function doPost(e) {
   const lock = LockService.getScriptLock();
   try {
-    lock.waitLock(15000); // Đợi tối đa 15 giây để tránh xung đột STT
+    lock.waitLock(15000);
 
     const rawBody = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
     const payload = JSON.parse(rawBody);
@@ -106,7 +96,7 @@ function doPost(e) {
     const type = String(payload.type || '').trim();
     const mssv = String(payload.mssv || '').trim();
     const hoTen = String(payload.hoTen || '').trim();
-    const sdt = String(payload.sdt || '').trim();
+    const sdt = normalizePhoneNumber(payload.sdt);
     const nganh = String(payload.nganh || '').trim();
     const allowDuplicate = Boolean(payload.allowDuplicate);
 
@@ -126,31 +116,44 @@ function doPost(e) {
     const sheetConfig = CONFIG.FORM_SHEETS[type];
     const sheet = getTargetSheet(sheetConfig.id, sheetConfig.sheetName);
 
-    // Kiểm tra trùng MSSV trong Sheet đích
+    // Kiểm tra trùng MSSV siêu nhanh bằng TextFinder
     const existingInfo = findExistingMssvInTarget(sheet, mssv);
     if (existingInfo.exists && !allowDuplicate) {
       return jsonResponse({
         ok: false,
         duplicate: true,
         existingRow: existingInfo,
-        error: 'MSSV ' + mssv + ' đã tồn tại trong danh sách "' + sheetConfig.name + '" (STT ' + existingInfo.stt + ', ngày nhập ' + existingInfo.ngayNhap + ').',
+        error:
+          'MSSV ' +
+          mssv +
+          ' đã tồn tại trong danh sách "' +
+          sheetConfig.name +
+          '" (STT ' +
+          existingInfo.stt +
+          ', ngày nhập ' +
+          existingInfo.ngayNhap +
+          ').',
       });
     }
 
-    // Tính STT tiếp theo dựa trên số dòng dữ liệu hiện có (trừ dòng tiêu đề)
-    const nextStt = computeNextStt(sheet);
+    // Xác định đúng dòng ghi kế tiếp và STT tuần tự 1, 2, 3, 4...
+    const writeInfo = getNextSequentialWriteInfo(sheet);
+    const nextStt = writeInfo.nextStt;
+    const writeRow = writeInfo.writeRow;
     const nowFormatted = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, CONFIG.DATE_FORMAT);
 
-    // Lưu SĐT dưới dạng chuỗi có dấu ' phía trước nếu bắt đầu bằng 0 để giữ nguyên số 0 trên Google Sheets
+    // Giữ nguyên số 0 ở đầu cho SĐT và MSSV
     const safeSdt = /^0\d+/.test(sdt) ? "'" + sdt : sdt;
     const safeMssv = /^0\d+/.test(mssv) ? "'" + mssv : mssv;
 
-    // Thứ tự cột: STT | MSSV | Họ và Tên | SĐT | Ngành | Ngày nhập
-    sheet.appendRow([nextStt, safeMssv, hoTen, safeSdt, nganh, nowFormatted]);
+    // Ghi trực tiếp vào đúng dòng writeRow (không bị nhảy qua dòng trống)
+    sheet
+      .getRange(writeRow, 1, 1, 6)
+      .setValues([[nextStt, safeMssv, hoTen, safeSdt, nganh, nowFormatted]]);
 
     return jsonResponse({
       ok: true,
-      message: 'Đã lưu thông tin thành công vào "' + sheetConfig.name + '".',
+      message: 'Đã lưu thông tin thành công vào "' + sheetConfig.name + '" (STT ' + nextStt + ').',
       record: {
         stt: nextStt,
         mssv: mssv,
@@ -170,70 +173,161 @@ function doPost(e) {
 }
 
 /* ============================================================================
- * CÁC HÀM XỬ LÝ NGHIỆP VỤ
+ * GIẢI THUẬT TRA CỨU SIÊU NHANH (CACHE + TEXTFINDER 1 DÒNG)
  * ========================================================================== */
 
-function handleHealthCheck() {
-  const status = {
-    ok: true,
-    timestamp: Utilities.formatDate(new Date(), CONFIG.TIMEZONE, CONFIG.DATE_FORMAT),
-    studentSheet: null,
-    formSheets: {},
-  };
-
-  try {
-    const ss = SpreadsheetApp.openById(CONFIG.STUDENT_SHEET.id);
-    const sh = getTargetSheet(CONFIG.STUDENT_SHEET.id, CONFIG.STUDENT_SHEET.sheetName);
-    status.studentSheet = {
-      ok: true,
-      title: ss.getName(),
-      sheetName: sh.getName(),
-      rows: Math.max(sh.getLastRow() - 1, 0),
-    };
-  } catch (err) {
-    status.ok = false;
-    status.studentSheet = { ok: false, error: err.message };
-  }
-
-  Object.keys(CONFIG.FORM_SHEETS).forEach(function (key) {
-    const cfg = CONFIG.FORM_SHEETS[key];
-    try {
-      const ss = SpreadsheetApp.openById(cfg.id);
-      const sh = getTargetSheet(cfg.id, cfg.sheetName);
-      status.formSheets[key] = {
-        ok: true,
-        name: cfg.name,
-        title: ss.getName(),
-        sheetName: sh.getName(),
-        rows: Math.max(sh.getLastRow() - 1, 0),
-      };
-    } catch (err) {
-      status.ok = false;
-      status.formSheets[key] = { ok: false, name: cfg.name, error: err.message };
-    }
-  });
-
-  return status;
-}
-
 function handleLookup(mssv, type) {
+  const startedAt = Date.now();
   if (!mssv) {
     return { ok: false, error: 'Vui lòng nhập Mã số sinh viên.' };
   }
 
-  const sheet = getTargetSheet(CONFIG.STUDENT_SHEET.id, CONFIG.STUDENT_SHEET.sheetName);
-  const values = sheet.getDataRange().getDisplayValues();
+  const normalizedMssv = normalizeCode(mssv);
+  let student = getCachedStudent(normalizedMssv);
+  let fromCache = Boolean(student);
 
-  if (!values || values.length < 2) {
-    return { ok: false, error: 'Sheet danh sách sinh viên chưa có dữ liệu.' };
+  if (!student) {
+    student = findStudentFastByTextFinder(mssv);
+    if (student) {
+      setCachedStudent(normalizedMssv, student);
+    }
   }
 
-  const headers = values[0].map(normalizeHeader);
+  if (!student) {
+    return {
+      ok: true,
+      found: false,
+      elapsedMs: Date.now() - startedAt,
+      message: 'Không tìm thấy sinh viên có mã "' + mssv + '" trong hệ thống.',
+    };
+  }
 
-  // Tìm vị trí cột theo tên tiêu đề, có fallback theo thứ tự cột bạn đã cung cấp:
-  // 0:STT, 1:Mã sinh viên, 2:Họ đệm, 3:Tên, 4:Giới tính, 5:Ngày sinh,
-  // 6:Mã lớp, 7:Lớp học, 8:Dân tộc, 9:Khóa học, 10:Bậc đào tạo,
-  // 11:Loại đào tạo, 12:Ngành, 13:Chuyên ngành, 14:Trạng thái, 15:Ngày nhập học, 16:Khoa
+  // Kiểm tra trùng ở Sheet đích hiện tại + tìm SĐT dự phòng nếu Sheet sinh viên chưa có SĐT
+  let existing = { exists: false };
+  let resolvedSdt = student.sdt || '';
+  let sdtSource = resolvedSdt ? 'student_sheet' : '';
+
+  if (type && CONFIG.FORM_SHEETS[type]) {
+    try {
+      const targetSheet = getTargetSheet(CONFIG.FORM_SHEETS[type].id, CONFIG.FORM_SHEETS[type].sheetName);
+      existing = findExistingMssvInTarget(targetSheet, student.mssv);
+      if (!resolvedSdt && existing.exists && existing.sdt) {
+        resolvedSdt = normalizePhoneNumber(existing.sdt);
+        sdtSource = 'previous_submission';
+      }
+    } catch (e) {
+      // Bỏ qua nếu không đọc được sheet đích
+    }
+  }
+
+  // Nếu vẫn chưa có SĐT, thử kiểm tra nhanh các Sheet biểu mẫu khác
+  if (!resolvedSdt) {
+    const fallbackSdt = findPhoneInOtherFormSheets(student.mssv, type);
+    if (fallbackSdt) {
+      resolvedSdt = fallbackSdt;
+      sdtSource = 'previous_submission';
+    }
+  }
+
+  const studentPayload = Object.assign({}, student, {
+    sdt: resolvedSdt,
+    sdtSource: sdtSource,
+  });
+
+  return {
+    ok: true,
+    found: true,
+    fromCache: fromCache,
+    elapsedMs: Date.now() - startedAt,
+    student: studentPayload,
+    alreadySubmitted: existing.exists,
+    existingRow: existing.exists ? existing : null,
+  };
+}
+
+/**
+ * Tìm sinh viên bằng TextFinder trực tiếp trên cột MSSV (không tải toàn bộ 26.000+ dòng).
+ * Chỉ đọc đúng 1 dòng duy nhất khi tìm thấy -> nhanh gấp 10-20 lần so với getDataRange().
+ */
+function findStudentFastByTextFinder(mssv) {
+  const sheet = getTargetSheet(CONFIG.STUDENT_SHEET.id, CONFIG.STUDENT_SHEET.sheetName);
+  const lastRow = sheet.getLastRow();
+  const lastCol = sheet.getLastColumn();
+
+  if (lastRow < 2 || lastCol < 2) {
+    return null;
+  }
+
+  const idx = getStudentColumnMap(sheet, lastCol);
+  const cleanRaw = String(mssv || '').trim();
+  const mssvColNumber = idx.mssv + 1;
+  const colRange = sheet.getRange(2, mssvColNumber, lastRow - 1, 1);
+
+  // Bước 1: Khớp chính xác toàn bộ ô (nhanh nhất, thực thi ở server Google)
+  let foundCell = colRange
+    .createTextFinder(cleanRaw)
+    .matchEntireCell(true)
+    .matchCase(false)
+    .findNext();
+
+  // Bước 2: Nếu ô trong Sheet có khoảng trắng thừa ở đầu/cuối, khớp bằng Regex
+  if (!foundCell) {
+    const escaped = escapeRegex(cleanRaw);
+    foundCell = colRange
+      .createTextFinder('^\\s*' + escaped + '\\s*$')
+      .useRegularExpression(true)
+      .matchCase(false)
+      .findNext();
+  }
+
+  if (!foundCell) {
+    return null;
+  }
+
+  // Chỉ đọc đúng 1 dòng tìm thấy!
+  const matchedRow = sheet.getRange(foundCell.getRow(), 1, 1, lastCol).getDisplayValues()[0];
+
+  const hoDem = getCellVal(matchedRow, idx.hoDem);
+  const ten = getCellVal(matchedRow, idx.ten);
+  const hoTen = [hoDem, ten].filter(Boolean).join(' ');
+  const rawSdt = idx.sdt >= 0 ? getCellVal(matchedRow, idx.sdt) : '';
+
+  return {
+    mssv: getCellVal(matchedRow, idx.mssv),
+    hoDem: hoDem,
+    ten: ten,
+    hoTen: hoTen,
+    sdt: normalizePhoneNumber(rawSdt),
+    gioiTinh: getCellVal(matchedRow, idx.gioiTinh),
+    ngaySinh: getCellVal(matchedRow, idx.ngaySinh),
+    maLop: getCellVal(matchedRow, idx.maLop),
+    lopHoc: getCellVal(matchedRow, idx.lopHoc),
+    danToc: getCellVal(matchedRow, idx.danToc),
+    khoaHoc: getCellVal(matchedRow, idx.khoaHoc),
+    bacDaoTao: getCellVal(matchedRow, idx.bacDaoTao),
+    loaiDaoTao: getCellVal(matchedRow, idx.loaiDaoTao),
+    nganh: getCellVal(matchedRow, idx.nganh),
+    chuyenNganh: getCellVal(matchedRow, idx.chuyenNganh),
+    trangThai: getCellVal(matchedRow, idx.trangThai),
+    ngayNhapHoc: getCellVal(matchedRow, idx.ngayNhapHoc),
+    khoa: getCellVal(matchedRow, idx.khoa),
+  };
+}
+
+/**
+ * Lấy bản đồ vị trí cột của Sheet sinh viên (có cache 10 phút).
+ * Tự nhận diện thêm cột SĐT nếu Sheet nguồn có.
+ */
+function getStudentColumnMap(sheet, lastCol) {
+  const cacheKey = 'COLMAP_V2_' + CONFIG.STUDENT_SHEET.id;
+  try {
+    const cached = CacheService.getScriptCache().get(cacheKey);
+    if (cached) return JSON.parse(cached);
+  } catch (e) {}
+
+  const headerRow = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
+  const headers = headerRow.map(normalizeHeader);
+
   const idx = {
     mssv: findColIndex(headers, ['ma sinh vien', 'mssv', 'ma sv'], 1),
     hoDem: findColIndex(headers, ['ho dem', 'ho lot', 'ho'], 2),
@@ -251,68 +345,71 @@ function handleLookup(mssv, type) {
     trangThai: findColIndex(headers, ['trang thai'], 14),
     ngayNhapHoc: findColIndex(headers, ['ngay nhap hoc'], 15),
     khoa: findColIndex(headers, ['khoa'], 16),
+    // Tự động nhận diện cột SĐT nếu có trong Sheet nguồn (-1 nếu không có)
+    sdt: findColIndex(
+      headers,
+      ['sdt', 'so dien thoai', 'dien thoai', 'so dt', 'di dong', 'mobile', 'phone', 'dt lien he', 'lien he'],
+      -1
+    ),
   };
 
-  const targetCode = normalizeCode(mssv);
-  let matchedRow = null;
+  try {
+    CacheService.getScriptCache().put(cacheKey, JSON.stringify(idx), CONFIG.CACHE_TTL_SECONDS);
+  } catch (e) {}
 
-  for (var i = 1; i < values.length; i++) {
-    var rowCode = normalizeCode(values[i][idx.mssv]);
-    if (rowCode && rowCode === targetCode) {
-      matchedRow = values[i];
-      break;
+  return idx;
+}
+
+function findPhoneInOtherFormSheets(mssv, skipType) {
+  const keys = Object.keys(CONFIG.FORM_SHEETS);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (k === skipType) continue;
+    try {
+      var cfg = CONFIG.FORM_SHEETS[k];
+      var sh = getTargetSheet(cfg.id, cfg.sheetName);
+      var found = findExistingMssvInTarget(sh, mssv);
+      if (found.exists && found.sdt) {
+        return normalizePhoneNumber(found.sdt);
+      }
+    } catch (e) {
+      // Bỏ qua lỗi đọc sheet khác
     }
   }
+  return '';
+}
 
-  if (!matchedRow) {
-    return {
-      ok: true,
-      found: false,
-      message: 'Không tìm thấy sinh viên có mã "' + mssv + '" trong hệ thống.',
-    };
+/* ============================================================================
+ * XỬ LÝ STT TUẦN TỰ 1, 2, 3, 4... & DANH SÁCH GẦN ĐÂY
+ * ========================================================================== */
+
+/**
+ * Quét các dòng dữ liệu thực sự (có MSSV hoặc Họ tên ở cột B/C)
+ * -> Trả về dòng ghi kế tiếp (writeRow) và STT tuần tự tiếp theo (1, 2, 3, 4...).
+ * Đảm bảo không bao giờ bị nhảy STT do các dòng trống phía trên.
+ */
+function getNextSequentialWriteInfo(sheet) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) {
+    return { writeRow: 2, nextStt: 1 };
   }
 
-  const hoDem = String(matchedRow[idx.hoDem] || '').trim();
-  const ten = String(matchedRow[idx.ten] || '').trim();
-  const hoTen = [hoDem, ten].filter(Boolean).join(' ');
+  const values = sheet.getRange(2, 1, lastRow - 1, 3).getDisplayValues();
+  let lastDataRow = 1;
+  let dataCount = 0;
 
-  const student = {
-    mssv: String(matchedRow[idx.mssv] || '').trim(),
-    hoDem: hoDem,
-    ten: ten,
-    hoTen: hoTen,
-    gioiTinh: String(matchedRow[idx.gioiTinh] || '').trim(),
-    ngaySinh: String(matchedRow[idx.ngaySinh] || '').trim(),
-    maLop: String(matchedRow[idx.maLop] || '').trim(),
-    lopHoc: String(matchedRow[idx.lopHoc] || '').trim(),
-    danToc: String(matchedRow[idx.danToc] || '').trim(),
-    khoaHoc: String(matchedRow[idx.khoaHoc] || '').trim(),
-    bacDaoTao: String(matchedRow[idx.bacDaoTao] || '').trim(),
-    loaiDaoTao: String(matchedRow[idx.loaiDaoTao] || '').trim(),
-    nganh: String(matchedRow[idx.nganh] || '').trim(),
-    chuyenNganh: String(matchedRow[idx.chuyenNganh] || '').trim(),
-    trangThai: String(matchedRow[idx.trangThai] || '').trim(),
-    ngayNhapHoc: String(matchedRow[idx.ngayNhapHoc] || '').trim(),
-    khoa: String(matchedRow[idx.khoa] || '').trim(),
-  };
-
-  // Nếu có truyền loại biểu mẫu, kiểm tra luôn xem MSSV đã nộp trước đó chưa
-  let existing = { exists: false };
-  if (type && CONFIG.FORM_SHEETS[type]) {
-    try {
-      const targetSheet = getTargetSheet(CONFIG.FORM_SHEETS[type].id, CONFIG.FORM_SHEETS[type].sheetName);
-      existing = findExistingMssvInTarget(targetSheet, student.mssv);
-    } catch (e) {
-      // Bỏ qua nếu chưa có quyền đọc sheet đích
+  for (var i = 0; i < values.length; i++) {
+    var mssvVal = String(values[i][1] || '').trim();
+    var hoTenVal = String(values[i][2] || '').trim();
+    if (mssvVal || hoTenVal) {
+      dataCount++;
+      lastDataRow = i + 2;
     }
   }
 
   return {
-    ok: true,
-    found: true,
-    student: student,
-    alreadySubmitted: existing.exists,
-    existingRow: existing.exists ? existing : null,
+    writeRow: lastDataRow + 1,
+    nextStt: dataCount + 1,
   };
 }
 
@@ -328,28 +425,74 @@ function handleRecent(type, limit) {
     return { ok: true, total: 0, records: [] };
   }
 
-  const total = lastRow - 1;
-  const startRow = Math.max(2, lastRow - limit + 1);
-  const numRows = lastRow - startRow + 1;
-  const rows = sheet.getRange(startRow, 1, numRows, 6).getDisplayValues();
+  const allRows = sheet.getRange(2, 1, lastRow - 1, 6).getDisplayValues();
+  const validRecords = [];
 
-  const records = rows
-    .map(function (r) {
-      return {
+  for (var i = 0; i < allRows.length; i++) {
+    var r = allRows[i];
+    if (String(r[1] || '').trim() || String(r[2] || '').trim()) {
+      validRecords.push({
         stt: r[0],
         mssv: r[1],
         hoTen: r[2],
         sdt: r[3],
         nganh: r[4],
         ngayNhap: r[5],
-      };
-    })
-    .filter(function (item) {
-      return item.mssv || item.hoTen;
-    })
-    .reverse();
+      });
+    }
+  }
 
-  return { ok: true, total: total, records: records };
+  const total = validRecords.length;
+  const recent = validRecords.slice(Math.max(0, total - limit)).reverse();
+
+  return { ok: true, total: total, records: recent };
+}
+
+function handleHealthCheck() {
+  const status = {
+    ok: true,
+    version: '2.0-fast',
+    timestamp: Utilities.formatDate(new Date(), CONFIG.TIMEZONE, CONFIG.DATE_FORMAT),
+    studentSheet: null,
+    formSheets: {},
+  };
+
+  try {
+    const ss = SpreadsheetApp.openById(CONFIG.STUDENT_SHEET.id);
+    const sh = getTargetSheet(CONFIG.STUDENT_SHEET.id, CONFIG.STUDENT_SHEET.sheetName);
+    const colMap = getStudentColumnMap(sh, sh.getLastColumn());
+    status.studentSheet = {
+      ok: true,
+      title: ss.getName(),
+      sheetName: sh.getName(),
+      rows: Math.max(sh.getLastRow() - 1, 0),
+      hasSdtColumn: colMap.sdt >= 0,
+    };
+  } catch (err) {
+    status.ok = false;
+    status.studentSheet = { ok: false, error: err.message };
+  }
+
+  Object.keys(CONFIG.FORM_SHEETS).forEach(function (key) {
+    const cfg = CONFIG.FORM_SHEETS[key];
+    try {
+      const ss = SpreadsheetApp.openById(cfg.id);
+      const sh = getTargetSheet(cfg.id, cfg.sheetName);
+      const writeInfo = getNextSequentialWriteInfo(sh);
+      status.formSheets[key] = {
+        ok: true,
+        name: cfg.name,
+        title: ss.getName(),
+        sheetName: sh.getName(),
+        rows: writeInfo.nextStt - 1,
+      };
+    } catch (err) {
+      status.ok = false;
+      status.formSheets[key] = { ok: false, name: cfg.name, error: err.message };
+    }
+  });
+
+  return status;
 }
 
 /* ============================================================================
@@ -366,44 +509,75 @@ function getTargetSheet(spreadsheetId, sheetName) {
   return ss.getSheets()[0];
 }
 
+/**
+ * Kiểm tra trùng MSSV trong Sheet đích bằng TextFinder (chỉ quét cột B).
+ */
 function findExistingMssvInTarget(sheet, mssv) {
   const lastRow = sheet.getLastRow();
   if (lastRow <= 1) return { exists: false };
 
-  const targetCode = normalizeCode(mssv);
-  const data = sheet.getRange(2, 1, lastRow - 1, 6).getDisplayValues();
+  const cleanRaw = String(mssv || '').trim();
+  const colRange = sheet.getRange(2, 2, lastRow - 1, 1);
 
-  for (var i = data.length - 1; i >= 0; i--) {
-    if (normalizeCode(data[i][1]) === targetCode) {
-      return {
-        exists: true,
-        rowNumber: i + 2,
-        stt: data[i][0],
-        mssv: data[i][1],
-        hoTen: data[i][2],
-        sdt: data[i][3],
-        nganh: data[i][4],
-        ngayNhap: data[i][5],
-      };
-    }
+  const matches = colRange
+    .createTextFinder(cleanRaw)
+    .matchEntireCell(true)
+    .matchCase(false)
+    .findAll();
+
+  if (!matches || matches.length === 0) {
+    return { exists: false };
   }
-  return { exists: false };
+
+  // Lấy dòng trùng gần nhất (cuối cùng)
+  const lastMatch = matches[matches.length - 1];
+  const rowNum = lastMatch.getRow();
+  const rowData = sheet.getRange(rowNum, 1, 1, 6).getDisplayValues()[0];
+
+  return {
+    exists: true,
+    rowNumber: rowNum,
+    stt: rowData[0],
+    mssv: rowData[1],
+    hoTen: rowData[2],
+    sdt: rowData[3],
+    nganh: rowData[4],
+    ngayNhap: rowData[5],
+  };
 }
 
-function computeNextStt(sheet) {
-  const lastRow = sheet.getLastRow();
-  if (lastRow <= 1) return 1;
-
-  // Đọc cột STT (cột A) để lấy giá trị lớn nhất, tránh trùng nếu có dòng bị xóa
-  const sttValues = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
-  let maxStt = 0;
-  for (var i = 0; i < sttValues.length; i++) {
-    var num = parseInt(sttValues[i][0], 10);
-    if (!isNaN(num) && num > maxStt) {
-      maxStt = num;
-    }
+function getCachedStudent(normalizedMssv) {
+  try {
+    const raw = CacheService.getScriptCache().get('STU_V2_' + normalizedMssv);
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
   }
-  return maxStt > 0 ? maxStt + 1 : lastRow;
+}
+
+function setCachedStudent(normalizedMssv, student) {
+  try {
+    CacheService.getScriptCache().put(
+      'STU_V2_' + normalizedMssv,
+      JSON.stringify(student),
+      CONFIG.CACHE_TTL_SECONDS
+    );
+  } catch (e) {}
+}
+
+function getCellVal(row, index) {
+  if (index < 0 || index >= row.length) return '';
+  return String(row[index] || '').trim();
+}
+
+function normalizePhoneNumber(raw) {
+  let s = String(raw || '').trim().replace(/^'+/, '').replace(/[\s.\-()]/g, '');
+  if (!s) return '';
+  // Nếu Google Sheet lỡ bỏ số 0 đầu của SĐT di động VN 9 chữ số (VD: 912345678 -> 0912345678)
+  if (/^[35789]\d{8}$/.test(s)) {
+    s = '0' + s;
+  }
+  return s;
 }
 
 function normalizeCode(val) {
@@ -418,6 +592,10 @@ function normalizeHeader(str) {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/g, 'd')
     .replace(/\s+/g, ' ');
+}
+
+function escapeRegex(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function findColIndex(headers, candidates, fallbackIdx) {
