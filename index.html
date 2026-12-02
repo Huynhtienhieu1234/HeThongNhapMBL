@@ -226,6 +226,29 @@
           </div>
         </div>
 
+        <!-- Tình trạng hồ sơ: Đầy đủ / Thiếu -->
+        <div class="form-group">
+          <span class="form-label">
+            Tình trạng hồ sơ <span class="required">*</span>
+          </span>
+          <div class="status-choice-group" role="radiogroup" aria-label="Tình trạng hồ sơ">
+            <label class="status-choice status-choice--full">
+              <input type="radio" name="tinhTrang" value="Đầy đủ" checked />
+              <span class="status-choice__box">
+                <span class="status-choice__icon" aria-hidden="true">✓</span>
+                <span class="status-choice__text">Đầy đủ</span>
+              </span>
+            </label>
+            <label class="status-choice status-choice--missing">
+              <input type="radio" name="tinhTrang" value="Thiếu" />
+              <span class="status-choice__box">
+                <span class="status-choice__icon" aria-hidden="true">!</span>
+                <span class="status-choice__text">Thiếu</span>
+              </span>
+            </label>
+          </div>
+        </div>
+
         <div class="form-actions">
           <button id="submitBtn" type="submit" class="btn btn-primary btn-lg" disabled>
             <span class="btn-spinner hidden" id="submitSpinner"></span>
@@ -260,11 +283,12 @@
               <th>SĐT</th>
               <th>Ngành</th>
               <th>Ngày nhập</th>
+              <th>Tình trạng</th>
             </tr>
           </thead>
           <tbody id="recentTableBody">
             <tr>
-              <td colspan="6" class="empty-cell">Chưa có dữ liệu hiển thị.</td>
+              <td colspan="7" class="empty-cell">Chưa có dữ liệu hiển thị.</td>
             </tr>
           </tbody>
         </table>

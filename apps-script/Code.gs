@@ -98,6 +98,7 @@ function doPost(e) {
     const hoTen = String(payload.hoTen || '').trim();
     const sdt = normalizePhoneNumber(payload.sdt);
     const nganh = String(payload.nganh || '').trim();
+    const tinhTrang = String(payload.tinhTrang || 'Đầy đủ').trim() || 'Đầy đủ';
     const allowDuplicate = Boolean(payload.allowDuplicate);
 
     if (!type || !CONFIG.FORM_SHEETS[type]) {
@@ -146,10 +147,17 @@ function doPost(e) {
     const safeSdt = /^0\d+/.test(sdt) ? "'" + sdt : sdt;
     const safeMssv = /^0\d+/.test(mssv) ? "'" + mssv : mssv;
 
+    // Tự động thêm tiêu đề cột G "Tình trạng" nếu ô G1 đang trống
+    const colGHeader = String(sheet.getRange(1, 7).getDisplayValue() || '').trim();
+    if (!colGHeader) {
+      sheet.getRange(1, 7).setValue('Tình trạng');
+    }
+
     // Ghi trực tiếp vào đúng dòng writeRow (không bị nhảy qua dòng trống)
+    // Cột: STT | MSSV | Họ và Tên | SĐT | Ngành | Ngày nhập | Tình trạng
     sheet
-      .getRange(writeRow, 1, 1, 6)
-      .setValues([[nextStt, safeMssv, hoTen, safeSdt, nganh, nowFormatted]]);
+      .getRange(writeRow, 1, 1, 7)
+      .setValues([[nextStt, safeMssv, hoTen, safeSdt, nganh, nowFormatted, tinhTrang]]);
 
     return jsonResponse({
       ok: true,
@@ -161,6 +169,7 @@ function doPost(e) {
         sdt: sdt,
         nganh: nganh,
         ngayNhap: nowFormatted,
+        tinhTrang: tinhTrang,
         type: type,
         typeName: sheetConfig.name,
       },
@@ -425,7 +434,7 @@ function handleRecent(type, limit) {
     return { ok: true, total: 0, records: [] };
   }
 
-  const allRows = sheet.getRange(2, 1, lastRow - 1, 6).getDisplayValues();
+  const allRows = sheet.getRange(2, 1, lastRow - 1, 7).getDisplayValues();
   const validRecords = [];
 
   for (var i = 0; i < allRows.length; i++) {
@@ -438,6 +447,7 @@ function handleRecent(type, limit) {
         sdt: r[3],
         nganh: r[4],
         ngayNhap: r[5],
+        tinhTrang: r[6] || '',
       });
     }
   }

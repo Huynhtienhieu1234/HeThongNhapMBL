@@ -662,6 +662,108 @@ body {
   padding-top: 4px;
 }
 
+/* Status choice box (Đầy đủ / Thiếu) */
+.status-choice-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.status-choice {
+  position: relative;
+  cursor: pointer;
+}
+
+.status-choice input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.status-choice__box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 12px 16px;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--border-strong);
+  background: #fff;
+  font-size: 0.94rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.status-choice:hover .status-choice__box {
+  border-color: #94a3b8;
+  background: var(--surface-subtle);
+}
+
+.status-choice__icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: #e2e8f0;
+  color: var(--text-muted);
+}
+
+.status-choice--full input:checked + .status-choice__box {
+  border-color: #16a34a;
+  background: var(--success-bg);
+  color: var(--success);
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.15);
+}
+
+.status-choice--full input:checked + .status-choice__box .status-choice__icon {
+  background: #16a34a;
+  color: #fff;
+}
+
+.status-choice--missing input:checked + .status-choice__box {
+  border-color: #d97706;
+  background: var(--warning-bg);
+  color: var(--warning);
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.16);
+}
+
+.status-choice--missing input:checked + .status-choice__box .status-choice__icon {
+  background: #d97706;
+  color: #fff;
+}
+
+.status-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.status-tag--full {
+  background: var(--success-bg);
+  color: var(--success);
+  border: 1px solid var(--success-border);
+}
+
+.status-tag--missing {
+  background: var(--warning-bg);
+  color: var(--warning);
+  border: 1px solid var(--warning-border);
+}
+
+.status-tag--empty {
+  background: var(--surface-subtle);
+  color: var(--text-light);
+  border: 1px solid var(--border);
+}
+
 /* Table */
 .count-pill {
   display: inline-flex;

@@ -1201,12 +1201,16 @@
       return;
     }
 
+    const selectedTinhTrangEl = els.entryForm.querySelector('input[name="tinhTrang"]:checked');
+    const tinhTrang = selectedTinhTrangEl ? selectedTinhTrangEl.value : 'Đầy đủ';
+
     const payload = {
       type: state.activeTypeKey,
       mssv: state.currentStudent.mssv,
       hoTen: els.hoTenInput.value.trim(),
       sdt: normalizePhone(els.sdtInput.value),
       nganh: els.nganhInput.value.trim(),
+      tinhTrang,
       allowDuplicate: Boolean(els.allowDuplicateCheckbox.checked),
     };
 
@@ -1224,12 +1228,13 @@
           sdt: payload.sdt,
           nganh: payload.nganh,
           ngayNhap: formatNowVN(),
+          tinhTrang: payload.tinhTrang,
         };
         list.unshift(record);
         saveDemoRecords(payload.type, list);
         data = {
           ok: true,
-          message: `[Chế độ xem trước] Đã lưu "${payload.hoTen}" vào ${getActiveType().title} (STT ${nextStt}).`,
+          message: `[Chế độ xem trước] Đã lưu "${payload.hoTen}" (${payload.tinhTrang}) vào ${getActiveType().title} (STT ${nextStt}).`,
           record,
         };
       } else {
@@ -1294,9 +1299,19 @@
   /* =========================================================================
    * DANH SÁCH NHẬP GẦN ĐÂY
    * ======================================================================= */
+  function renderTinhTrangBadge(val) {
+    const text = String(val || '').trim();
+    if (!text) return '<span class="status-tag status-tag--empty">—</span>';
+    const norm = text.toLowerCase();
+    if (norm.includes('thiếu') || norm.includes('thieu')) {
+      return `<span class="status-tag status-tag--missing">${escapeHtml(text)}</span>`;
+    }
+    return `<span class="status-tag status-tag--full">${escapeHtml(text)}</span>`;
+  }
+
   async function loadRecentRecords(notifyOnRefresh) {
     els.recentTableBody.innerHTML =
-      '<tr><td colspan="6" class="empty-cell">Đang tải danh sách...</td></tr>';
+      '<tr><td colspan="7" class="empty-cell">Đang tải danh sách...</td></tr>';
 
     try {
       let data;
@@ -1311,7 +1326,7 @@
           if (!sheetId) throw new Error('NO_SHEET_ID');
           const table = await queryGvizJsonp(
             sheetId,
-            'select A,B,C,D,E,F where B is not null',
+            'select A,B,C,D,E,F,G where B is not null',
             2800
           );
           const allRows = (table.rows || [])
@@ -1324,6 +1339,7 @@
                 sdt: gvizCellText(c, 3),
                 nganh: gvizCellText(c, 4),
                 ngayNhap: gvizCellText(c, 5),
+                tinhTrang: gvizCellText(c, 6),
               };
             })
             .filter((item) => item.mssv || item.hoTen);
@@ -1346,7 +1362,7 @@
       }
 
       if (!data.ok) {
-        els.recentTableBody.innerHTML = `<tr><td colspan="6" class="empty-cell">${escapeHtml(
+        els.recentTableBody.innerHTML = `<tr><td colspan="7" class="empty-cell">${escapeHtml(
           data.error || 'Không tải được dữ liệu.'
         )}</td></tr>`;
         return;
@@ -1357,7 +1373,7 @@
 
       if (!data.records || data.records.length === 0) {
         els.recentTableBody.innerHTML =
-          '<tr><td colspan="6" class="empty-cell">Chưa có bản ghi nào trong danh sách này.</td></tr>';
+          '<tr><td colspan="7" class="empty-cell">Chưa có bản ghi nào trong danh sách này.</td></tr>';
         return;
       }
 
@@ -1371,6 +1387,7 @@
             <td>${escapeHtml(row.sdt)}</td>
             <td>${escapeHtml(row.nganh)}</td>
             <td>${escapeHtml(row.ngayNhap)}</td>
+            <td>${renderTinhTrangBadge(row.tinhTrang)}</td>
           </tr>
         `
         )
@@ -1380,7 +1397,7 @@
         showToast('Đã cập nhật danh sách mới nhất.', 'success');
       }
     } catch (err) {
-      els.recentTableBody.innerHTML = `<tr><td colspan="6" class="empty-cell">Không thể tải danh sách (${escapeHtml(
+      els.recentTableBody.innerHTML = `<tr><td colspan="7" class="empty-cell">Không thể tải danh sách (${escapeHtml(
         err.message
       )}).</td></tr>`;
     }
